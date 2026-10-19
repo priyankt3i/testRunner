@@ -11,8 +11,9 @@ Run TestNG suites directly from VS Code with a dedicated sidebar.
 [NotebookLM link](https://notebooklm.google.com/notebook/020a3e6a-ed2f-4563-8090-b7f049202241)
 
 ## Features
-- Scan workspace for any XML that contains the TestNG `DOCTYPE` tag.
+- Scan workspace for XML whose root element is `<suite>`, with or without the TestNG `DOCTYPE` declaration.
 - Run or stop suites from the sidebar.
+- Run or debug a suite from an XML editor's right-click menu.
 - Debug suites with breakpoints from the sidebar.
 - Stream Maven output to a dedicated Output channel.
 - Run all suites.
@@ -35,7 +36,7 @@ Open the project that contains:
 - a `pom.xml`
 - one or more TestNG suite XML files
 
-The extension only shows XML files that contain the TestNG `DOCTYPE` declaration, for example:
+The extension recognizes a suite by its root `<suite>` element. The TestNG `DOCTYPE` declaration is optional; when present, it can look like this:
 
 ```xml
 <!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
@@ -64,6 +65,7 @@ Use any of these entry points from the TestNG Runner view:
 - Click the inline **Run TestNG Suite** icon next to a suite
 - Right-click a suite and choose **Run TestNG Suite**
 - Click **Run All TestNG Suites** in the view title to run every discovered suite
+- Open a suite XML file, right-click in the editor, and choose **Run TestNG Suite** or **Debug TestNG Suite**
 
 The extension finds the nearest `pom.xml` above the selected suite and runs Maven from that directory.
 
@@ -130,7 +132,7 @@ Use these settings when your test framework needs them:
 
 ## Troubleshooting
 ### No suites found
-- Make sure your project has one or more TestNG XML files with the TestNG `DOCTYPE` tag.
+- Make sure your project has one or more TestNG XML files whose root element is `<suite>`.
 - Click the refresh icon in the TestNG Runner sidebar.
 
 ### Maven not found

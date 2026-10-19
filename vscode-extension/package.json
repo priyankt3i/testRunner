@@ -2,7 +2,7 @@
   "name": "testng-runner-vscode",
   "displayName": "TestNG Runner",
   "description": "Run TestNG suites from VS Code with a dedicated sidebar.",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "icon": "media/test.png",
   "publisher": "KumarPriyank",
   "engines": {
@@ -151,6 +151,18 @@
           "command": "testngRunner.openSuiteLog",
           "when": "view == testngRunner.suites",
           "group": "inline"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "testngRunner.runSuite",
+          "when": "resourceExtname == .xml",
+          "group": "testngRunner@1"
+        },
+        {
+          "command": "testngRunner.debugSuite",
+          "when": "resourceExtname == .xml",
+          "group": "testngRunner@2"
         }
       ]
     },

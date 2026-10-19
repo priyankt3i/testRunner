@@ -136,6 +136,11 @@ export class TestngSuiteProvider implements vscode.TreeDataProvider<TreeNode> {
     return this.suites;
   }
 
+  async getSuiteForPath(suitePath: string): Promise<SuiteItem | undefined> {
+    await this.scanIfNeeded();
+    return this.suites.find((suite) => path.resolve(suite.suitePath) === path.resolve(suitePath));
+  }
+
   async getSuitesInFolder(folder: FolderNode): Promise<SuiteItem[]> {
     await this.scanIfNeeded();
     return collectSuites(folder);
@@ -297,8 +302,17 @@ function sortTree(nodes: FolderNode[]): void {
 async function isTestngSuite(filePath: string): Promise<boolean> {
   try {
     const data = fs.readFileSync(filePath, "utf8");
-    const head = data.slice(0, 4096);
-    return TESTNG_DOCTYPE_RE.test(head);
+    const head = data.slice(0, 16384);
+    if (TESTNG_DOCTYPE_RE.test(head)) return true;
+
+    // Accept suites without the optional TestNG DTD. Ignore XML prolog and
+    // comments so only the document's first element can identify a suite.
+    const withoutProlog = head
+      .replace(/^\uFEFF/, "")
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(/<\?[\s\S]*?\?>/g, "")
+      .replace(/<!DOCTYPE(?:[^>\[]|\[[\s\S]*?\])*?>/i, "");
+    return /^\s*<suite(?:\s|>)/i.test(withoutProlog);
   } catch {
     return false;
   }

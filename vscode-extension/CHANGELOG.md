@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.1.8 - 2026-10-19
+
+### Added
+- Run and debug TestNG suites from the XML editor's right-click context menu.
+- Suite discovery for XML files whose root element is `<suite>`, even when the TestNG `DOCTYPE` declaration is omitted.
+
 ## 0.1.7 - 2026-10-06
 
 ### Fixed

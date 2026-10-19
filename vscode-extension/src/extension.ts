@@ -128,8 +128,8 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.commands.registerCommand(
       "testngRunner.runSuite",
-      async (item?: CommandTarget) => {
-        const target = item ?? (await pickSuite(provider));
+      async (item?: CommandTarget | vscode.Uri) => {
+        const target = await resolveCommandTarget(item);
         if (!target) return;
         await runTarget(target, "run");
       }
@@ -139,8 +139,8 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.commands.registerCommand(
       "testngRunner.debugSuite",
-      async (item?: CommandTarget) => {
-        const target = item ?? (await pickSuite(provider));
+      async (item?: CommandTarget | vscode.Uri) => {
+        const target = await resolveCommandTarget(item);
         if (!target) return;
         await runTarget(target, "debug");
       }
@@ -197,6 +197,25 @@ export function activate(context: vscode.ExtensionContext) {
       mode,
       `${target.label as string} (${suites.length} suite${suites.length === 1 ? "" : "s"})`
     );
+  }
+
+  async function resolveCommandTarget(
+    item?: CommandTarget | vscode.Uri
+  ): Promise<CommandTarget | undefined> {
+    if (item && ("suitePath" in item || "fullPath" in item)) {
+      return item as CommandTarget;
+    }
+    if (item && "fsPath" in item) {
+      const suite = await provider.getSuiteForPath(item.fsPath);
+      if (!suite) {
+        vscode.window.showWarningMessage(
+          "This XML file is not a recognized TestNG suite."
+        );
+        return undefined;
+      }
+      return suite;
+    }
+    return pickSuite(provider);
   }
 
   async function runSuitesBatch(

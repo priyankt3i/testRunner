@@ -110,13 +110,13 @@ function activate(context) {
         await vscode.commands.executeCommand("workbench.action.openSettings", "testngRunner");
     }));
     context.subscriptions.push(vscode.commands.registerCommand("testngRunner.runSuite", async (item) => {
-        const target = item ?? (await pickSuite(provider));
+        const target = await resolveCommandTarget(item);
         if (!target)
             return;
         await runTarget(target, "run");
     }));
     context.subscriptions.push(vscode.commands.registerCommand("testngRunner.debugSuite", async (item) => {
-        const target = item ?? (await pickSuite(provider));
+        const target = await resolveCommandTarget(item);
         if (!target)
             return;
         await runTarget(target, "debug");
@@ -152,6 +152,20 @@ function activate(context) {
             return;
         }
         await runSuitesBatch(suites, mode, `${target.label} (${suites.length} suite${suites.length === 1 ? "" : "s"})`);
+    }
+    async function resolveCommandTarget(item) {
+        if (item && ("suitePath" in item || "fullPath" in item)) {
+            return item;
+        }
+        if (item && "fsPath" in item) {
+            const suite = await provider.getSuiteForPath(item.fsPath);
+            if (!suite) {
+                vscode.window.showWarningMessage("This XML file is not a recognized TestNG suite.");
+                return undefined;
+            }
+            return suite;
+        }
+        return pickSuite(provider);
     }
     async function runSuitesBatch(suites, mode, scopeLabel) {
         const category = await resolveBatchTestCategory(provider);
