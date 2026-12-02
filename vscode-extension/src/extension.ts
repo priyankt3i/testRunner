@@ -889,17 +889,32 @@ export function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
-function buildEnv(mavenHome: string, javaHome: string): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+export function buildEnv(
+  mavenHome: string,
+  javaHome: string,
+  base: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const env = { ...base };
   if (javaHome) {
     env.JAVA_HOME = javaHome;
-    env.PATH = `${path.join(javaHome, "bin")}${path.delimiter}${env.PATH || ""}`;
+    prependToPath(env, path.join(javaHome, "bin"));
   }
   if (mavenHome) {
-    env.PATH = `${path.join(mavenHome, "bin")}${path.delimiter}${env.PATH || ""}`;
+    prependToPath(env, path.join(mavenHome, "bin"));
     env.MAVEN_HOME = mavenHome;
   }
   return env;
+}
+
+/**
+ * Prepends a directory to PATH. On Windows the variable is usually spelled `Path`,
+ * and a copied env object is case-sensitive, so writing `env.PATH` would create a
+ * second variable that hides the user's real PATH from the child process.
+ */
+function prependToPath(env: NodeJS.ProcessEnv, dir: string): void {
+  const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  const current = env[key];
+  env[key] = current ? `${dir}${path.delimiter}${current}` : dir;
 }
 
 function execAsync(

@@ -36,6 +36,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.activate = activate;
 exports.deactivate = deactivate;
 exports.shellQuote = shellQuote;
+exports.buildEnv = buildEnv;
 const vscode = __importStar(require("vscode"));
 const path = __importStar(require("path"));
 const fs = __importStar(require("fs"));
@@ -751,17 +752,27 @@ function shellQuote(arg) {
     }
     return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
-function buildEnv(mavenHome, javaHome) {
-    const env = { ...process.env };
+function buildEnv(mavenHome, javaHome, base = process.env) {
+    const env = { ...base };
     if (javaHome) {
         env.JAVA_HOME = javaHome;
-        env.PATH = `${path.join(javaHome, "bin")}${path.delimiter}${env.PATH || ""}`;
+        prependToPath(env, path.join(javaHome, "bin"));
     }
     if (mavenHome) {
-        env.PATH = `${path.join(mavenHome, "bin")}${path.delimiter}${env.PATH || ""}`;
+        prependToPath(env, path.join(mavenHome, "bin"));
         env.MAVEN_HOME = mavenHome;
     }
     return env;
+}
+/**
+ * Prepends a directory to PATH. On Windows the variable is usually spelled `Path`,
+ * and a copied env object is case-sensitive, so writing `env.PATH` would create a
+ * second variable that hides the user's real PATH from the child process.
+ */
+function prependToPath(env, dir) {
+    const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+    const current = env[key];
+    env[key] = current ? `${dir}${path.delimiter}${current}` : dir;
 }
 function execAsync(command, env) {
     return new Promise((resolve) => {

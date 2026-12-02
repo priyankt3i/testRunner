@@ -39,6 +39,31 @@ describe("shellQuote", () => {
   });
 });
 
+describe("buildEnv", () => {
+  const { buildEnv } = extension;
+  const sep = path.delimiter;
+
+  test("keeps the existing PATH when it is spelled 'Path' (Windows)", () => {
+    const env = buildEnv(path.join("M"), path.join("J"), { Path: "orig", OTHER: "x" });
+    const pathKeys = Object.keys(env).filter((k) => k.toUpperCase() === "PATH");
+    assert.deepEqual(pathKeys, ["Path"], "must not create a second PATH variable");
+    assert.equal(env.Path, [path.join("M", "bin"), path.join("J", "bin"), "orig"].join(sep));
+    assert.equal(env.JAVA_HOME, "J");
+    assert.equal(env.MAVEN_HOME, "M");
+    assert.equal(env.OTHER, "x");
+  });
+
+  test("works with an upper-case PATH and with no PATH at all", () => {
+    assert.equal(buildEnv("M", "", { PATH: "orig" }).PATH, [path.join("M", "bin"), "orig"].join(sep));
+    assert.equal(buildEnv("", "J", {}).PATH, path.join("J", "bin"));
+  });
+
+  test("leaves the environment untouched when no homes are set", () => {
+    const base = { Path: "orig" };
+    assert.deepEqual(buildEnv("", "", base), base);
+  });
+});
+
 describe("activation", () => {
   let root;
   let storage;

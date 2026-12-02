@@ -29,6 +29,7 @@ All notable changes to this project will be documented in this file.
 - Select Test Category saved `[object Object]` to the wrong setting key, so the chosen category was never used.
 - In `prompt` mode, projects without `@Test(groups = ...)` could not run any suite.
 - Maven Home / Java Home paths containing spaces (e.g. `C:\Program Files\...`) failed to run.
+- On Windows, setting Maven Home or Java Home hid the rest of `Path` from Maven, because a second `PATH` variable was created.
 - Missing Maven was not detected when starting a run.
 - Startup no longer blocks the extension host by synchronously running `mvn -v` and `java -version`, and no longer shows a warning popup on every startup.
 - Maven/Surefire processes are stopped when the VS Code window closes instead of being left running.
