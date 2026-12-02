@@ -5,3 +5,4 @@
 tsconfig.json
 *.vsix
 node_modules/**
+test/**

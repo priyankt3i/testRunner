@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<suite name="slow"><test name="slow"><classes><class name="demo.SlowTest"/></classes></test></suite>

@@ -324,6 +324,10 @@
   "scripts": {
     "compile": "tsc -p .",
     "watch": "tsc -p . -w",
+    "pretest": "npm run compile",
+    "test": "node --test --test-concurrency=1 \"test/unit/**/*.test.js\"",
+    "test:integration": "npm run compile && node --test --test-concurrency=1 \"test/integration/**/*.test.js\"",
+    "test:all": "npm run compile && node --test --test-concurrency=1 \"test/unit/**/*.test.js\" \"test/integration/**/*.test.js\"",
     "package": "vsce package --no-dependencies",
     "publish:patch": "vsce publish patch",
     "publish:minor": "vsce publish minor",

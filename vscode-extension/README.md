@@ -172,6 +172,15 @@ npm run package
 ```
 Use `npm run watch` if you are actively changing the extension code.
 
+### Tests
+```bash
+npm test                  # unit tests (fast, no Maven needed)
+npm run test:integration  # runs real Maven/TestNG suites from test/fixtures/sample-project
+npm run test:all          # both
+```
+Tests use Node's built-in test runner with a small mock of the VS Code API (`test/helpers/vscode-mock.js`), so they run without launching VS Code.
+The integration tests need `mvn` and a JDK on `PATH` and are skipped otherwise; the first run downloads TestNG and Surefire from Maven Central.
+
 ## Where Are The Logs?
 Each suite writes its latest run to its own log file (each run replaces the previous log).
 The files are stored in VS Code's extension storage directory.

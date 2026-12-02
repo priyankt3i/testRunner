@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<suite name="fail"><test name="fail"><classes><class name="demo.FailTest"/></classes></test></suite>
