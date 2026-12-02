@@ -317,7 +317,7 @@ function suiteIcon(status, result, exitCode) {
         case "stopped":
             return new vscode.ThemeIcon("circle-slash", new vscode.ThemeColor("testing.iconSkipped"));
         default:
-            return new vscode.ThemeIcon("circle-large-outline");
+            return new vscode.ThemeIcon("circle-large");
     }
 }
 /** Metadata saved by versions <= 0.1.8 only has an exit code. */

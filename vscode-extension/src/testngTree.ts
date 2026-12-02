@@ -348,7 +348,7 @@ function suiteIcon(
     case "stopped":
       return new vscode.ThemeIcon("circle-slash", new vscode.ThemeColor("testing.iconSkipped"));
     default:
-      return new vscode.ThemeIcon("circle-large-outline");
+      return new vscode.ThemeIcon("circle-large");
   }
 }
 
