@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.activate = activate;
 exports.deactivate = deactivate;
+exports.shellQuote = shellQuote;
 const vscode = __importStar(require("vscode"));
 const path = __importStar(require("path"));
 const fs = __importStar(require("fs"));
@@ -42,52 +43,102 @@ const net = __importStar(require("net"));
 const crypto_1 = require("crypto");
 const child_process_1 = require("child_process");
 const testngTree_1 = require("./testngTree");
+const VIEW_ID = "testngRunner.suites";
+const JAVA_DEBUGGER_ID = "vscjava.vscode-java-debug";
+const DEBUG_SESSION_PREFIX = "Attach TestNG";
+const TOOL_CHECK_TIMEOUT_MS = 20000;
 function activate(context) {
     const output = vscode.window.createOutputChannel("TestNG Runner");
-    const metaByPath = loadMeta(context);
-    const provider = new testngTree_1.TestngSuiteProvider(output, metaByPath);
+    const provider = new testngTree_1.TestngSuiteProvider(loadMeta(context));
     const running = new Map();
+    const batches = new Set();
     const suiteOutputs = new Map();
-    const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
-    const treeView = vscode.window.createTreeView("testngRunner.suites", {
+    const statusBar = vscode.window.createStatusBarItem("testngRunner.status", vscode.StatusBarAlignment.Left);
+    statusBar.name = "TestNG Runner";
+    const treeView = vscode.window.createTreeView(VIEW_ID, {
         treeDataProvider: provider,
-        showCollapseAll: false
+        showCollapseAll: true
     });
-    context.subscriptions.push(output, treeView, statusBar);
+    let toolchain;
+    let toolchainCheck;
+    context.subscriptions.push(output, treeView, statusBar, provider);
+    // Make sure Maven/Surefire processes don't outlive the VS Code window.
+    context.subscriptions.push({
+        dispose: () => {
+            for (const run of running.values()) {
+                run.stopped = true;
+                void stopProcess(run.pid, run.debugPort);
+            }
+            running.clear();
+        }
+    });
+    // Keep context keys in sync with discovered suites so editor/explorer menus
+    // only offer TestNG actions on actual suite files.
+    context.subscriptions.push(provider.onDidScan((suites) => {
+        void vscode.commands.executeCommand("setContext", "testngRunner.suiteUris", suites.map((s) => s.resourceUri.toString()));
+        void vscode.commands.executeCommand("setContext", "testngRunner.hasSuites", suites.length > 0);
+        void vscode.commands.executeCommand("setContext", "testngRunner.scanned", true);
+    }));
+    // Rescan automatically when XML files change instead of requiring a manual refresh.
+    const watcher = vscode.workspace.createFileSystemWatcher("**/*.xml");
+    let rescanTimer;
+    const scheduleRescan = (uri) => {
+        if (/[\\/](node_modules|target|build|out|bin|\.git|test-output)[\\/]/.test(uri.fsPath))
+            return;
+        if (rescanTimer)
+            clearTimeout(rescanTimer);
+        rescanTimer = setTimeout(() => {
+            provider.refresh();
+            void provider.getAllSuites();
+        }, 750);
+    };
+    watcher.onDidCreate(scheduleRescan);
+    watcher.onDidDelete(scheduleRescan);
+    watcher.onDidChange(scheduleRescan);
+    context.subscriptions.push(watcher, {
+        dispose: () => rescanTimer && clearTimeout(rescanTimer)
+    });
+    // Relative "5m ago" descriptions go stale; refresh them while the view is visible.
+    const relativeTimeTimer = setInterval(() => {
+        if (treeView.visible)
+            provider.rerender();
+    }, 60000);
+    context.subscriptions.push({ dispose: () => clearInterval(relativeTimeTimer) });
     context.subscriptions.push(vscode.debug.onDidTerminateDebugSession((session) => {
-        const match = /^Attach TestNG \((\d+)\)$/.exec(session.name);
+        const match = new RegExp(`^${DEBUG_SESSION_PREFIX} \\((\\d+)\\)$`).exec(session.name);
         if (!match)
             return;
         const debugPort = Number(match[1]);
         for (const [suitePath, run] of running) {
             if (run.debugPort !== debugPort)
                 continue;
-            void stopProcess(run.pid, run.debugPort).then(() => {
-                run.proc.kill();
-                if (running.get(suitePath) === run) {
-                    running.delete(suitePath);
-                    provider.setStatus(suitePath, "idle");
-                }
-            });
+            void stopRun(suitePath, run);
         }
     }));
-    updateTreeViewMessage();
-    updateStatusBar();
-    validateSettings(false);
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration("testngRunner")) {
-            updateStatusBar();
-            validateSettings(false);
+        if (e.affectsConfiguration("testngRunner.mavenHome") ||
+            e.affectsConfiguration("testngRunner.javaHome")) {
+            toolchain = undefined;
+            toolchainCheck = undefined;
+            void refreshToolchain();
         }
-    }));
-    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
-        updateTreeViewMessage();
+    }), vscode.workspace.onDidChangeWorkspaceFolders(() => {
         provider.refresh();
+        void provider.getAllSuites();
     }));
-    context.subscriptions.push(vscode.commands.registerCommand("testngRunner.refreshSuites", () => provider.refresh()));
-    context.subscriptions.push(vscode.commands.registerCommand("testngRunner.debugScan", async () => {
+    updateStatusBar();
+    void refreshToolchain();
+    // Scan eagerly so editor/explorer menus work even before the view is opened.
+    void provider.getAllSuites();
+    const register = (id, fn) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
+    register("testngRunner.refreshSuites", () => {
+        provider.refresh();
+        void provider.getAllSuites();
+    });
+    register("testngRunner.debugScan", async () => {
         output.show(true);
-        output.appendLine("Debug Scan: searching for TestNG suites...");
+        output.appendLine("Searching for TestNG suites...");
+        provider.refresh();
         const suites = await provider.getAllSuites();
         if (suites.length === 0) {
             output.appendLine("No TestNG suites found.");
@@ -97,53 +148,75 @@ function activate(context) {
         for (const s of suites) {
             output.appendLine(`- ${s.suitePath}`);
         }
-    }));
-    context.subscriptions.push(vscode.commands.registerCommand("testngRunner.selectTestCategory", async () => {
-        const picked = await pickTestCategory(provider);
-        if (!picked)
+    });
+    register("testngRunner.selectTestCategory", async () => {
+        const picked = await pickTestCategory({ allowCustom: true, includeAll: true });
+        if (picked.cancelled)
             return;
         const config = vscode.workspace.getConfiguration("testngRunner");
-        await config.update("testngRunner.testCategory", picked, vscode.ConfigurationTarget.Workspace);
-        vscode.window.showInformationMessage(`Test Category set to: ${picked}`);
-    }));
-    context.subscriptions.push(vscode.commands.registerCommand("testngRunner.openSettings", async () => {
-        await vscode.commands.executeCommand("workbench.action.openSettings", "testngRunner");
-    }));
-    context.subscriptions.push(vscode.commands.registerCommand("testngRunner.runSuite", async (item) => {
+        const target = vscode.workspace.workspaceFolders?.length
+            ? vscode.ConfigurationTarget.Workspace
+            : vscode.ConfigurationTarget.Global;
+        if (picked.value) {
+            await config.update("testCategory", picked.value, target);
+            await config.update("testCategoryMode", "value", target);
+            vscode.window.showInformationMessage(`TestNG Runner will now run only the "${picked.value}" test category.`);
+        }
+        else {
+            await config.update("testCategoryMode", "all", target);
+            vscode.window.showInformationMessage("TestNG Runner will now run all tests.");
+        }
+    });
+    register("testngRunner.openSettings", () => vscode.commands.executeCommand("workbench.action.openSettings", "@ext:KumarPriyank.testng-runner-vscode"));
+    register("testngRunner.runSuite", async (item) => {
         const target = await resolveCommandTarget(item);
-        if (!target)
-            return;
-        await runTarget(target, "run");
-    }));
-    context.subscriptions.push(vscode.commands.registerCommand("testngRunner.debugSuite", async (item) => {
+        if (target)
+            await runTarget(target, "run");
+    });
+    register("testngRunner.debugSuite", async (item) => {
         const target = await resolveCommandTarget(item);
-        if (!target)
-            return;
-        await runTarget(target, "debug");
-    }));
-    context.subscriptions.push(vscode.commands.registerCommand("testngRunner.runAllSuites", async () => {
+        if (target)
+            await runTarget(target, "debug");
+    });
+    register("testngRunner.runAllSuites", async () => {
         const suites = await provider.getAllSuites();
         if (suites.length === 0) {
-            vscode.window.showInformationMessage("No TestNG suites found.");
+            vscode.window.showInformationMessage("No TestNG suites found in this workspace.");
             return;
         }
-        await runSuitesBatch(suites, "run", "all discovered suites");
-    }));
-    context.subscriptions.push(vscode.commands.registerCommand("testngRunner.stopSuite", async (item) => {
-        const target = item ?? (await pickSuite(provider));
-        if (!target)
+        await runSuitesBatch(suites, "run", "all suites");
+    });
+    register("testngRunner.stopSuite", async (item) => {
+        const target = item instanceof vscode.Uri
+            ? await provider.getSuiteForPath(item.fsPath)
+            : item ?? (await pickRunningSuite());
+        if (target)
+            await stopTarget(target);
+    });
+    register("testngRunner.stopAllSuites", async () => {
+        for (const batch of batches)
+            batch.cancelled = true;
+        const runs = Array.from(running.entries());
+        if (runs.length === 0) {
+            vscode.window.showInformationMessage("No TestNG suites are running.");
             return;
-        await stopTarget(target);
-    }));
-    context.subscriptions.push(vscode.commands.registerCommand("testngRunner.openSuiteLog", async (item) => {
-        const target = item ?? (await pickSuite(provider));
-        if (!target)
-            return;
-        await openLogForTarget(target);
-    }));
+        }
+        await Promise.all(runs.map(([suitePath, run]) => stopRun(suitePath, run)));
+        output.appendLine(`Stopped ${runs.length} running suite${runs.length === 1 ? "" : "s"}.`);
+    });
+    register("testngRunner.openSuiteLog", async (item) => {
+        const target = item instanceof vscode.Uri
+            ? await provider.getSuiteForPath(item.fsPath)
+            : item ?? (await pickSuite(provider, "Select a suite to open its log"));
+        if (target)
+            await openLogForTarget(target);
+    });
+    register("testngRunner.showOutput", () => output.show(true));
     async function runTarget(target, mode) {
         if (target instanceof testngTree_1.SuiteItem) {
-            await runSuiteInternal(target, mode);
+            const exitCode = await runSuiteInternal(target, mode);
+            if (exitCode !== null)
+                reportSingleResult(target);
             return;
         }
         const suites = await provider.getSuitesInFolder(target);
@@ -151,218 +224,319 @@ function activate(context) {
             vscode.window.showInformationMessage("No TestNG suites found in this folder.");
             return;
         }
-        await runSuitesBatch(suites, mode, `${target.label} (${suites.length} suite${suites.length === 1 ? "" : "s"})`);
+        await runSuitesBatch(suites, mode, String(target.label));
     }
     async function resolveCommandTarget(item) {
-        if (item && ("suitePath" in item || "fullPath" in item)) {
+        if (item instanceof testngTree_1.SuiteItem || item instanceof testngTree_1.FolderNode) {
             return item;
         }
-        if (item && "fsPath" in item) {
+        if (item instanceof vscode.Uri) {
             const suite = await provider.getSuiteForPath(item.fsPath);
             if (!suite) {
-                vscode.window.showWarningMessage("This XML file is not a recognized TestNG suite.");
-                return undefined;
+                vscode.window.showWarningMessage(`${path.basename(item.fsPath)} is not a TestNG suite (its root element must be <suite>).`);
             }
             return suite;
         }
-        return pickSuite(provider);
+        // Invoked from the Command Palette: prefer the active editor's suite.
+        const active = vscode.window.activeTextEditor?.document.uri;
+        if (active?.scheme === "file") {
+            const suite = await provider.getSuiteForPath(active.fsPath);
+            if (suite)
+                return suite;
+        }
+        return pickSuite(provider, "Select a TestNG suite");
     }
     async function runSuitesBatch(suites, mode, scopeLabel) {
-        const category = await resolveBatchTestCategory(provider);
+        const category = await resolveTestCategory();
         if (category.cancelled)
             return;
-        let started = 0;
-        for (const suite of suites) {
-            if (running.has(suite.suitePath)) {
-                continue;
-            }
-            const exitCode = await runSuiteInternal(suite, mode, true, category);
-            if (exitCode !== undefined) {
-                started += 1;
-            }
-        }
-        if (started === 0) {
-            vscode.window.showInformationMessage(`No suites started for ${scopeLabel}.`);
+        if (mode === "debug" && !(await ensureJavaDebugger()))
             return;
+        const batch = {
+            cancelled: false,
+            suitePaths: new Set(suites.map((s) => s.suitePath))
+        };
+        batches.add(batch);
+        const results = { passed: 0, failed: 0, stopped: 0 };
+        let started = 0;
+        try {
+            for (const suite of suites) {
+                if (batch.cancelled)
+                    break;
+                if (running.has(suite.suitePath))
+                    continue;
+                const exitCode = await runSuiteInternal(suite, mode, {
+                    quiet: true,
+                    category,
+                    skipDebuggerCheck: true
+                });
+                if (exitCode === null) {
+                    // Could not start (e.g. Maven missing); don't keep failing for every suite.
+                    if (started === 0)
+                        break;
+                    continue;
+                }
+                started += 1;
+                const result = provider.getSuiteResult(suite.suitePath);
+                if (result)
+                    results[result] += 1;
+            }
         }
-        output.appendLine(`${mode === "debug" ? "Debugged" : "Ran"} ${started} suite${started === 1 ? "" : "s"} from ${scopeLabel}.`);
+        finally {
+            batches.delete(batch);
+        }
+        if (started === 0)
+            return;
+        const summary = [
+            results.passed ? `${results.passed} passed` : "",
+            results.failed ? `${results.failed} failed` : "",
+            results.stopped ? `${results.stopped} stopped` : ""
+        ]
+            .filter(Boolean)
+            .join(", ");
+        const notStarted = suites.length - started;
+        const message = `TestNG ${scopeLabel}: ${summary || `${started} finished`}${notStarted > 0 && batch.cancelled ? ` (${notStarted} not run)` : ""}.`;
+        output.appendLine(message);
+        if (results.failed > 0) {
+            void vscode.window
+                .showErrorMessage(message, "Show Output")
+                .then((choice) => choice && output.show(true));
+        }
+        else {
+            void vscode.window.showInformationMessage(message);
+        }
+    }
+    function reportSingleResult(suite) {
+        // Read from the provider: the tree may have been rescanned while the suite ran.
+        const meta = provider.getSuiteMeta(suite.suitePath);
+        const name = String(suite.label);
+        const duration = meta.lastDurationMs !== undefined ? ` in ${(0, testngTree_1.formatDuration)(meta.lastDurationMs)}` : "";
+        if (meta.lastResult === "passed") {
+            void vscode.window.setStatusBarMessage(`$(pass) TestNG: ${name} passed${duration}`, 8000);
+        }
+        else if (meta.lastResult === "failed") {
+            void vscode.window
+                .showErrorMessage(`TestNG suite ${name} failed${meta.lastExitCode !== undefined ? ` (exit code ${meta.lastExitCode})` : ""}${duration}.`, "Show Output", "Open Log")
+                .then((choice) => {
+                if (choice === "Show Output")
+                    getSuiteOutput(suite.suitePath).show(true);
+                if (choice === "Open Log")
+                    void openLogForTarget(suite);
+            });
+        }
+    }
+    async function stopRun(suitePath, run) {
+        run.stopped = true;
+        await stopProcess(run.pid, run.debugPort);
+        run.proc.kill();
+        if (running.get(suitePath) === run) {
+            running.delete(suitePath);
+            provider.setStatus(suitePath, "idle");
+            updateRunningState();
+        }
     }
     async function stopTarget(target) {
-        const suites = target instanceof testngTree_1.SuiteItem
-            ? [target]
-            : await provider.getSuitesInFolder(target);
+        const suites = target instanceof testngTree_1.SuiteItem ? [target] : await provider.getSuitesInFolder(target);
+        const paths = new Set(suites.map((s) => s.suitePath));
+        // Cancel any batch that is working through these suites, otherwise it would
+        // just move on to the next suite after this one is stopped.
+        let cancelledBatch = false;
+        for (const batch of batches) {
+            if ([...paths].some((p) => batch.suitePaths.has(p))) {
+                batch.cancelled = true;
+                cancelledBatch = true;
+            }
+        }
         const activeRuns = suites.filter((suite) => running.has(suite.suitePath));
         if (activeRuns.length === 0) {
-            vscode.window.showInformationMessage(target instanceof testngTree_1.SuiteItem
-                ? "Suite is not running."
-                : "No running suites found in this folder.");
+            if (!cancelledBatch) {
+                vscode.window.showInformationMessage(target instanceof testngTree_1.SuiteItem
+                    ? "This suite is not running."
+                    : "No running suites found in this folder.");
+            }
             return;
         }
-        for (const suite of activeRuns) {
+        await Promise.all(activeRuns.map((suite) => {
             const run = running.get(suite.suitePath);
-            if (!run)
-                continue;
-            await stopProcess(run.pid, run.debugPort);
-            run.proc.kill();
-            running.delete(suite.suitePath);
-            provider.setStatus(suite.suitePath, "idle");
-        }
+            return run ? stopRun(suite.suitePath, run) : undefined;
+        }));
         output.appendLine(target instanceof testngTree_1.SuiteItem
-            ? "Stopped suite."
-            : `Stopped ${activeRuns.length} running suite${activeRuns.length === 1 ? "" : "s"} in ${target.label}.`);
+            ? `Stopped ${String(target.label)}.`
+            : `Stopped ${activeRuns.length} running suite${activeRuns.length === 1 ? "" : "s"} in ${String(target.label)}.`);
     }
     async function openLogForTarget(target) {
-        const suite = target instanceof testngTree_1.SuiteItem
-            ? target
-            : await pickSuiteFromFolder(target, provider);
+        const suite = target instanceof testngTree_1.SuiteItem ? target : await pickSuiteFromFolder(target, provider);
         if (!suite)
             return;
         const logPath = getLogFilePath(context, suite.suitePath);
         if (!logPath || !fs.existsSync(logPath)) {
-            vscode.window.showInformationMessage("No log file found yet.");
+            vscode.window.showInformationMessage(`No log for ${String(suite.label)} yet. Run the suite first.`);
             return;
         }
         const doc = await vscode.workspace.openTextDocument(logPath);
         await vscode.window.showTextDocument(doc, { preview: false });
     }
-    async function runSuiteInternal(suite, mode, quiet = false, categoryOverride) {
-        if (running.has(suite.suitePath)) {
-            if (!quiet) {
-                vscode.window.showWarningMessage("Suite is already running.");
-            }
-            return;
+    async function pickRunningSuite() {
+        const suites = (await provider.getAllSuites()).filter((s) => running.has(s.suitePath));
+        if (suites.length === 0) {
+            vscode.window.showInformationMessage("No TestNG suites are running.");
+            return undefined;
         }
-        if (!validateSettings(true)) {
-            return;
+        if (suites.length === 1)
+            return suites[0];
+        return pickFrom(suites, "Select a running suite to stop");
+    }
+    /**
+     * Runs one suite to completion. Resolves with the exit code, `undefined` if the
+     * process ended without one (killed), or `null` if the run never started.
+     */
+    async function runSuiteInternal(suite, mode, options = {}) {
+        if (running.has(suite.suitePath)) {
+            if (!options.quiet) {
+                vscode.window.showWarningMessage(`${String(suite.label)} is already running.`);
+            }
+            return null;
         }
         const config = vscode.workspace.getConfiguration("testngRunner");
         const mavenHome = (config.get("mavenHome") || "").trim();
         const javaHome = (config.get("javaHome") || "").trim();
-        const testCategoryMode = (config.get("testCategoryMode") || "prompt").trim();
         const headless = (config.get("headless") || "default").trim();
         const extraArgs = config.get("mavenArgs") || [];
         const debugPort = config.get("debugPort") || 5005;
+        const categoryProperty = (config.get("testCategoryProperty") || "testCategory").trim() || "testCategory";
+        const workDir = provider.findPomDir(suite.suitePath, suite.workspaceFolder);
+        const wrapper = config.get("useMavenWrapper", true) ? findMavenWrapper(workDir) : undefined;
+        if (!wrapper && !(await ensureMavenAvailable()))
+            return null;
         if (mode === "debug") {
-            const busy = await isPortInUse(debugPort);
-            if (busy) {
-                vscode.window.showErrorMessage(`Debug port ${debugPort} is already in use. Change 'testngRunner.debugPort' and retry.`);
-                return;
+            if (!options.skipDebuggerCheck && !(await ensureJavaDebugger()))
+                return null;
+            if (await isPortInUse(debugPort)) {
+                void vscode.window
+                    .showErrorMessage(`Debug port ${debugPort} is already in use. Stop the other debug session or change the port.`, "Change Port")
+                    .then((choice) => {
+                    if (choice) {
+                        void vscode.commands.executeCommand("workbench.action.openSettings", "testngRunner.debugPort");
+                    }
+                });
+                return null;
             }
         }
-        const categorySelection = categoryOverride !== undefined
-            ? categoryOverride
-            : await resolveTestCategory(testCategoryMode, provider);
+        const categorySelection = options.category ?? (await resolveTestCategory());
         if (categorySelection.cancelled)
-            return;
-        const mvnCmd = getMavenCommand(mavenHome);
-        const workDir = provider.findPomDir(suite.suitePath, suite.workspaceFolder);
+            return null;
+        const mvnCmd = wrapper ?? getMavenCommand(mavenHome);
         const suiteRel = path.relative(workDir, suite.suitePath);
         const suiteRelPosix = suiteRel.split(path.sep).join("/");
-        output.show(true);
-        output.appendLine(`${mode === "debug" ? "Debugging" : "Running"}: ${suiteRel}`);
-        output.appendLine(`Working dir: ${workDir}`);
-        const suiteOutput = getSuiteOutput(suite.suitePath);
-        suiteOutput.show(true);
-        suiteOutput.appendLine(`${mode === "debug" ? "Debugging" : "Running"}: ${suiteRel}`);
-        suiteOutput.appendLine(`Working dir: ${workDir}`);
-        appendLog(context, suite.suitePath, `\n${mode === "debug" ? "Debugging" : "Running"}: ${suiteRel}\nWorking dir: ${workDir}\n`);
-        const env = { ...process.env };
-        if (javaHome) {
-            env.JAVA_HOME = javaHome;
-        }
-        if (mavenHome) {
-            const bin = path.join(mavenHome, "bin");
-            env.PATH = `${bin}${path.delimiter}${env.PATH || ""}`;
-            env.MAVEN_HOME = mavenHome;
-        }
-        const args = ["test", `-Dsurefire.suiteXmlFiles="${suiteRelPosix}"`];
+        const verb = mode === "debug" ? "Debugging" : "Running";
+        const args = ["test", `-Dsurefire.suiteXmlFiles=${suiteRelPosix}`];
         if (mode === "debug") {
             args.push(`-Dmaven.surefire.debug=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=${debugPort}`);
-            output.appendLine(`Starting Surefire in debug mode on port ${debugPort} (suspend=y).`);
-            suiteOutput.appendLine(`Starting Surefire in debug mode on port ${debugPort} (suspend=y).`);
         }
-        const category = categorySelection.value;
-        if (category) {
-            args.push(`-DtestCategory=${category}`);
+        if (categorySelection.value) {
+            args.push(`-D${categoryProperty}=${categorySelection.value}`);
         }
         if (headless === "true" || headless === "false") {
             args.push(`-Dheadless=${headless}`);
         }
-        if (extraArgs.length > 0) {
-            for (const arg of extraArgs) {
-                if (typeof arg === "string" && arg.trim().length > 0) {
-                    args.push(arg.trim());
-                }
-            }
+        const quotedArgs = args.map(shellQuote);
+        // User-provided args are passed through verbatim so they can contain their own quoting.
+        for (const arg of extraArgs) {
+            if (typeof arg === "string" && arg.trim().length > 0)
+                quotedArgs.push(arg.trim());
         }
-        const child = (0, child_process_1.spawn)(mvnCmd, args, {
-            cwd: workDir,
-            env,
-            shell: true,
-            detached: process.platform !== "win32"
-        });
+        const suiteOutput = getSuiteOutput(suite.suitePath);
+        suiteOutput.clear();
+        suiteOutput.show(true);
+        const logStream = openLogStream(context, suite.suitePath);
+        const header = `${verb}: ${suiteRel}\n` +
+            `Working dir: ${workDir}\n` +
+            `Command: ${shellQuote(mvnCmd)} ${quotedArgs.join(" ")}\n` +
+            (mode === "debug" ? `Surefire will wait for a debugger on port ${debugPort}.\n` : "");
+        output.appendLine(`\n${header}`);
+        suiteOutput.appendLine(header);
+        logStream?.write(`${header}\n`);
+        const startedAt = Date.now();
+        let child;
+        try {
+            child = (0, child_process_1.spawn)(shellQuote(mvnCmd), quotedArgs, {
+                cwd: workDir,
+                env: buildEnv(mavenHome, javaHome),
+                shell: true,
+                detached: process.platform !== "win32"
+            });
+        }
+        catch (err) {
+            logStream?.end();
+            vscode.window.showErrorMessage(`Failed to start Maven: ${String(err)}`);
+            return null;
+        }
         if (!child.pid) {
-            vscode.window.showErrorMessage("Failed to start Maven process.");
-            return;
+            logStream?.end();
+            vscode.window.showErrorMessage("Failed to start the Maven process.");
+            return null;
         }
-        running.set(suite.suitePath, {
+        const run = {
             pid: child.pid,
             proc: child,
-            debugPort: mode === "debug" ? debugPort : undefined
-        });
-        provider.setStatus(suite.suitePath, "running");
-        const append = (text) => {
-            output.append(text);
-            suiteOutput.append(text);
-            appendLog(context, suite.suitePath, text);
+            debugPort: mode === "debug" ? debugPort : undefined,
+            stopped: false
         };
+        running.set(suite.suitePath, run);
+        provider.setStatus(suite.suitePath, "running");
+        updateRunningState();
         let debugAttachStarted = false;
-        let debugAttachTimer;
         const startAttach = async () => {
             if (mode !== "debug" || debugAttachStarted)
                 return;
             debugAttachStarted = true;
-            const started = await startJavaAttachDebugSessionWhenReady(debugPort, child);
-            if (!started) {
-                output.appendLine(`Could not start VS Code Java debugger attach session on port ${debugPort}.`);
-                suiteOutput.appendLine(`Could not start VS Code Java debugger attach session on port ${debugPort}.`);
-                vscode.window.showWarningMessage("Debug run started, but VS Code debugger did not attach automatically.");
+            const started = await startJavaAttachDebugSessionWhenReady(debugPort, child, suite.workspaceFolder);
+            if (!started && !run.stopped && child.exitCode === null) {
+                const message = `The VS Code Java debugger did not attach automatically. Attach manually to port ${debugPort}.`;
+                suiteOutput.appendLine(message);
+                vscode.window.showWarningMessage(message);
             }
         };
-        child.stdout.on("data", (data) => {
+        const onData = (data) => {
             const text = data.toString();
-            append(text);
-            if (mode === "debug" &&
-                /Listening for transport dt_socket at address:/i.test(text)) {
+            output.append(text);
+            suiteOutput.append(text);
+            logStream?.write(text);
+            if (mode === "debug" && /Listening for transport dt_socket at address:/i.test(text)) {
                 void startAttach();
             }
+        };
+        child.stdout?.on("data", onData);
+        child.stderr?.on("data", onData);
+        const debugAttachTimer = mode === "debug" ? setTimeout(() => void startAttach(), 2000) : undefined;
+        const exitPromise = new Promise((resolve) => {
+            child.on("error", (err) => {
+                onData(Buffer.from(`\nFailed to run Maven: ${err.message}\n`));
+            });
+            child.on("close", (code) => resolve(code ?? undefined));
         });
-        child.stderr.on("data", (data) => {
-            const text = data.toString();
-            append(text);
-            if (mode === "debug" &&
-                /Listening for transport dt_socket at address:/i.test(text)) {
-                void startAttach();
-            }
-        });
-        if (mode === "debug") {
-            debugAttachTimer = setTimeout(() => {
-                void startAttach();
-            }, 2000);
-        }
-        const exitCode = await new Promise((resolve) => {
-            child.on("exit", (code) => resolve(code ?? undefined));
-        });
-        if (debugAttachTimer) {
+        void vscode.window.withProgress({ location: { viewId: VIEW_ID } }, () => exitPromise);
+        const exitCode = await exitPromise;
+        if (debugAttachTimer)
             clearTimeout(debugAttachTimer);
+        // Only clear state if this run still owns it; the suite may already have been
+        // stopped and restarted while this process was shutting down.
+        if (running.get(suite.suitePath) === run) {
+            running.delete(suite.suitePath);
+            provider.setStatus(suite.suitePath, "idle");
+            updateRunningState();
         }
-        running.delete(suite.suitePath);
-        provider.setStatus(suite.suitePath, "idle");
-        output.appendLine(`\nExited with code ${exitCode ?? "unknown"}\n`);
-        suiteOutput.appendLine(`\nExited with code ${exitCode ?? "unknown"}\n`);
+        const durationMs = Date.now() - startedAt;
+        const result = run.stopped ? "stopped" : exitCode === 0 ? "passed" : "failed";
+        const footer = `\n${result === "stopped" ? "Stopped" : `Exited with code ${exitCode ?? "unknown"}`} after ${(0, testngTree_1.formatDuration)(durationMs)}\n`;
+        output.appendLine(footer);
+        suiteOutput.appendLine(footer);
+        logStream?.end(footer);
         const meta = {
             lastRunAt: Date.now(),
-            lastExitCode: exitCode
+            lastExitCode: exitCode,
+            lastResult: result,
+            lastDurationMs: durationMs
         };
         saveMeta(context, suite.suitePath, meta);
         provider.setMeta(suite.suitePath, meta);
@@ -372,73 +546,94 @@ function activate(context) {
         const existing = suiteOutputs.get(suitePath);
         if (existing)
             return existing;
-        const name = `TestNG Runner - ${path.basename(suitePath)}`;
-        const channel = vscode.window.createOutputChannel(name);
+        const channel = vscode.window.createOutputChannel(`TestNG: ${path.basename(suitePath)}`);
         context.subscriptions.push(channel);
         suiteOutputs.set(suitePath, channel);
         return channel;
     }
-    function validateSettings(quiet) {
-        const config = vscode.workspace.getConfiguration("testngRunner");
-        const mavenHome = (config.get("mavenHome") || "").trim();
-        const javaHome = (config.get("javaHome") || "").trim();
-        const problems = [];
-        const mavenCmd = getMavenCommand(mavenHome);
-        const javaCmd = getJavaCommand(javaHome);
-        if (!canExecute(mavenCmd, ["-v"], buildEnv(mavenHome, javaHome))) {
-            problems.push("Maven could not be executed. Check PATH or Maven Home.");
+    async function ensureJavaDebugger() {
+        if (vscode.extensions.getExtension(JAVA_DEBUGGER_ID))
+            return true;
+        const choice = await vscode.window.showWarningMessage("Debugging TestNG suites requires the Debugger for Java extension.", "Install", "Cancel");
+        if (choice === "Install") {
+            await vscode.commands.executeCommand("workbench.extensions.search", JAVA_DEBUGGER_ID);
         }
-        if (!canExecute(javaCmd, ["-version"], buildEnv(mavenHome, javaHome))) {
-            problems.push("Java could not be executed. Check PATH or Java Home.");
+        return false;
+    }
+    async function ensureMavenAvailable() {
+        const status = await refreshToolchain();
+        if (status.maven.ok)
+            return true;
+        const choice = await vscode.window.showErrorMessage("Maven could not be found. Add mvn to your PATH or set TestNG Runner: Maven Home.", "Open Settings", "Run Anyway");
+        if (choice === "Open Settings") {
+            void vscode.commands.executeCommand("workbench.action.openSettings", "testngRunner.mavenHome");
         }
-        if (problems.length > 0 && !quiet) {
-            vscode.window
-                .showWarningMessage(problems.join(" "), "Open Settings")
-                .then((choice) => {
-                if (choice) {
-                    vscode.commands.executeCommand("workbench.action.openSettings", "testngRunner");
+        return choice === "Run Anyway";
+    }
+    function refreshToolchain() {
+        if (toolchain)
+            return Promise.resolve(toolchain);
+        if (!toolchainCheck) {
+            const config = vscode.workspace.getConfiguration("testngRunner");
+            const mavenHome = (config.get("mavenHome") || "").trim();
+            const javaHome = (config.get("javaHome") || "").trim();
+            const check = checkToolchain(mavenHome, javaHome).then((result) => {
+                if (toolchainCheck === check) {
+                    toolchain = result;
+                    updateStatusBar();
                 }
+                return result;
             });
-            return false;
+            toolchainCheck = check;
         }
-        return true;
+        return toolchainCheck;
+    }
+    function updateRunningState() {
+        void vscode.commands.executeCommand("setContext", "testngRunner.anyRunning", running.size > 0);
+        updateStatusBar();
     }
     function updateStatusBar() {
-        const config = vscode.workspace.getConfiguration("testngRunner");
-        const mavenHome = (config.get("mavenHome") || "").trim();
-        const javaHome = (config.get("javaHome") || "").trim();
-        const mavenCmd = getMavenCommand(mavenHome);
-        const javaCmd = getJavaCommand(javaHome);
-        const env = buildEnv(mavenHome, javaHome);
-        const mavenOk = canExecute(mavenCmd, ["-v"], env);
-        const javaOk = canExecute(javaCmd, ["-version"], env);
-        statusBar.text = `TestNG Runner: Maven ${mavenOk ? "OK" : "Missing"} | Java ${javaOk ? "OK" : "Missing"}`;
-        const resolvedMaven = mavenHome || resolveOnPath("mvn") || "not found";
-        const resolvedJava = javaHome || resolveOnPath("java") || "not found";
-        statusBar.tooltip = `Maven: ${resolvedMaven}\nJava: ${resolvedJava}`;
-        statusBar.command = "testngRunner.openSettings";
-        statusBar.show();
-    }
-    function updateTreeViewMessage() {
-        const hasWorkspace = (vscode.workspace.workspaceFolders?.length ?? 0) > 0;
-        treeView.message = hasWorkspace
-            ? undefined
-            : "Nothing to run yet. Open a TestNG Maven project, then come back and let's make some tests nervous.";
+        const count = running.size;
+        if (count > 0) {
+            statusBar.text = `$(loading~spin) TestNG: ${count} running`;
+            statusBar.tooltip = "Show TestNG Runner output";
+            statusBar.command = "testngRunner.showOutput";
+            statusBar.backgroundColor = undefined;
+            statusBar.show();
+            return;
+        }
+        if (toolchain && (!toolchain.maven.ok || !toolchain.java.ok)) {
+            const missing = [!toolchain.maven.ok && "Maven", !toolchain.java.ok && "Java"]
+                .filter(Boolean)
+                .join(" & ");
+            statusBar.text = `$(warning) TestNG: ${missing} not found`;
+            statusBar.tooltip = new vscode.MarkdownString(`Maven: ${toolchain.maven.resolved ?? "not found"}  \n` +
+                `Java: ${toolchain.java.resolved ?? "not found"}  \n\n` +
+                "Projects with a Maven wrapper (mvnw) can still run. Click to configure.");
+            statusBar.command = "testngRunner.openSettings";
+            statusBar.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
+            statusBar.show();
+            return;
+        }
+        statusBar.hide();
     }
 }
 function deactivate() { }
-async function pickSuite(provider) {
+async function pickFrom(suites, placeHolder) {
+    const picked = await vscode.window.showQuickPick(suites.map((suite) => ({
+        label: `$(file-code) ${String(suite.label)}`,
+        description: vscode.workspace.asRelativePath(path.dirname(suite.suitePath)),
+        item: suite
+    })), { placeHolder, matchOnDescription: true });
+    return picked?.item;
+}
+async function pickSuite(provider, placeHolder) {
     const suites = await provider.getAllSuites();
     if (suites.length === 0) {
-        vscode.window.showInformationMessage("No TestNG suites found.");
+        vscode.window.showInformationMessage("No TestNG suites found in this workspace.");
         return;
     }
-    const picked = await vscode.window.showQuickPick(suites.map((s) => ({
-        label: s.label,
-        description: s.workspaceFolder.name,
-        item: s
-    })), { placeHolder: "Select a TestNG suite" });
-    return picked?.item;
+    return pickFrom(suites, placeHolder);
 }
 async function pickSuiteFromFolder(folder, provider) {
     const suites = await provider.getSuitesInFolder(folder);
@@ -446,69 +641,73 @@ async function pickSuiteFromFolder(folder, provider) {
         vscode.window.showInformationMessage("No TestNG suites found in this folder.");
         return;
     }
-    const picked = await vscode.window.showQuickPick(suites.map((suite) => ({
-        label: suite.label,
-        description: vscode.workspace.asRelativePath(suite.suitePath),
-        item: suite
-    })), { placeHolder: `Select a suite log from ${folder.label}` });
-    return picked?.item;
+    if (suites.length === 1)
+        return suites[0];
+    return pickFrom(suites, `Select a suite log from ${String(folder.label)}`);
 }
-async function resolveTestCategory(mode, provider) {
-    const normalized = mode.toLowerCase();
-    if (normalized === "all")
-        return { cancelled: false };
-    if (normalized === "value") {
-        const config = vscode.workspace.getConfiguration("testngRunner");
+async function resolveTestCategory() {
+    const config = vscode.workspace.getConfiguration("testngRunner");
+    const mode = (config.get("testCategoryMode") || "all").trim().toLowerCase();
+    if (mode === "value") {
         const value = (config.get("testCategory") || "").trim();
         return { cancelled: false, value: value || undefined };
     }
-    return pickTestCategory(provider);
-}
-async function resolveBatchTestCategory(provider) {
-    const config = vscode.workspace.getConfiguration("testngRunner");
-    const mode = (config.get("testCategoryMode") || "prompt").trim();
-    return resolveTestCategory(mode, provider);
-}
-async function pickTestCategory(provider) {
-    const categories = await detectTestCategories();
-    const items = [];
-    for (const c of categories) {
-        items.push({ label: c });
+    if (mode === "prompt") {
+        return pickTestCategory({ allowCustom: false, includeAll: true, runIfNone: true });
     }
-    if (items.length === 0) {
-        vscode.window.showWarningMessage("No Test Categories detected. Set one in settings or add @Test(groups=...).");
-        return { cancelled: true };
+    return { cancelled: false };
+}
+async function pickTestCategory(options) {
+    const categories = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Detecting TestNG groups…" }, () => detectTestCategories());
+    // Nothing to choose from: don't block the run (this used to cancel it).
+    if (categories.length === 0 && options.runIfNone) {
+        return { cancelled: false };
+    }
+    const items = [];
+    if (options.includeAll) {
+        items.push({ label: "$(list-flat) All tests", description: "Don't filter by group" });
+    }
+    if (categories.length > 0) {
+        items.push({ label: "Detected groups", kind: vscode.QuickPickItemKind.Separator });
+        for (const c of categories)
+            items.push({ label: c, value: c });
+    }
+    if (options.allowCustom) {
+        items.push({ label: "$(edit) Enter a group name…", custom: true });
     }
     const picked = await vscode.window.showQuickPick(items, {
-        placeHolder: "Select a Test Category"
+        placeHolder: "Select the TestNG group (test category) to run"
     });
-    return picked
-        ? { cancelled: false, value: picked.label }
-        : { cancelled: true };
+    if (!picked)
+        return { cancelled: true };
+    if (picked.custom) {
+        const value = (await vscode.window.showInputBox({ prompt: "TestNG group / test category name" }))?.trim();
+        return value ? { cancelled: false, value } : { cancelled: true };
+    }
+    return { cancelled: false, value: picked.value };
 }
 async function detectTestCategories() {
-    const files = await vscode.workspace.findFiles("**/*.java", "{**/node_modules/**,**/target/**,**/build/**,**/bin/**}");
+    const files = await vscode.workspace.findFiles("**/*.java", "{**/node_modules/**,**/target/**,**/build/**,**/bin/**,**/out/**}");
     const categories = new Set();
-    const groupsArrayRe = /groups\s*=\s*\{([^}]*)\}/gi;
-    const groupsSingleRe = /groups\s*=\s*"([^"]+)"/gi;
+    const groupsArrayRe = /groups\s*=\s*\{([^}]*)\}/g;
+    const groupsSingleRe = /groups\s*=\s*"([^"]+)"/g;
     for (const file of files) {
         let content = "";
         try {
-            const data = await vscode.workspace.fs.readFile(file);
-            content = Buffer.from(data).toString("utf8");
+            content = Buffer.from(await vscode.workspace.fs.readFile(file)).toString("utf8");
         }
         catch {
             continue;
         }
+        if (!content.includes("groups"))
+            continue;
         let match;
         while ((match = groupsArrayRe.exec(content)) !== null) {
-            const raw = match[1];
-            const parts = raw
-                .split(",")
-                .map((s) => s.trim().replace(/^"(.*)"$/, "$1"))
-                .filter(Boolean);
-            for (const p of parts)
-                categories.add(p);
+            for (const literal of match[1].matchAll(/"([^"]+)"/g)) {
+                const value = literal[1].trim();
+                if (value)
+                    categories.add(value);
+            }
         }
         while ((match = groupsSingleRe.exec(content)) !== null) {
             const value = match[1].trim();
@@ -518,58 +717,75 @@ async function detectTestCategories() {
     }
     return Array.from(categories).sort((a, b) => a.localeCompare(b));
 }
+function findMavenWrapper(dir) {
+    const name = process.platform === "win32" ? "mvnw.cmd" : "mvnw";
+    const candidate = path.join(dir, name);
+    return fs.existsSync(candidate) ? candidate : undefined;
+}
 function getMavenCommand(mavenHome) {
     if (!mavenHome)
         return "mvn";
+    if (process.platform === "win32") {
+        for (const name of ["mvn.cmd", "mvn.bat"]) {
+            const candidate = path.join(mavenHome, "bin", name);
+            if (fs.existsSync(candidate))
+                return candidate;
+        }
+    }
     return path.join(mavenHome, "bin", "mvn");
 }
 function getJavaCommand(javaHome) {
     if (!javaHome)
         return "java";
-    return path.join(javaHome, "bin", "java");
+    return path.join(javaHome, "bin", process.platform === "win32" ? "java.exe" : "java");
+}
+/**
+ * Quotes an argument for the platform shell used by `spawn(..., { shell: true })`.
+ * Without this, paths such as `C:\Program Files\Apache\maven` break the command.
+ */
+function shellQuote(arg) {
+    if (arg.length > 0 && /^[\w@%+=:,./\\-]+$/.test(arg))
+        return arg;
+    if (process.platform === "win32") {
+        return `"${arg.replace(/"/g, '""')}"`;
+    }
+    return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 function buildEnv(mavenHome, javaHome) {
     const env = { ...process.env };
     if (javaHome) {
         env.JAVA_HOME = javaHome;
+        env.PATH = `${path.join(javaHome, "bin")}${path.delimiter}${env.PATH || ""}`;
     }
     if (mavenHome) {
-        const bin = path.join(mavenHome, "bin");
-        env.PATH = `${bin}${path.delimiter}${env.PATH || ""}`;
+        env.PATH = `${path.join(mavenHome, "bin")}${path.delimiter}${env.PATH || ""}`;
         env.MAVEN_HOME = mavenHome;
     }
     return env;
 }
-function canExecute(cmd, args, env) {
-    try {
-        const result = (0, child_process_1.spawnSync)(cmd, args, {
-            env,
-            shell: true,
-            stdio: "ignore"
+function execAsync(command, env) {
+    return new Promise((resolve) => {
+        (0, child_process_1.exec)(command, { env, timeout: TOOL_CHECK_TIMEOUT_MS, windowsHide: true }, (error, stdout) => {
+            resolve({ ok: !error, stdout: String(stdout ?? "") });
         });
-        return result.status === 0;
-    }
-    catch {
-        return false;
-    }
+    });
 }
-function resolveOnPath(cmd) {
-    try {
-        if (process.platform === "win32") {
-            const out = (0, child_process_1.execSync)(`where ${cmd}`, { stdio: ["ignore", "pipe", "ignore"] })
-                .toString()
-                .trim()
-                .split(/\r?\n/)[0];
-            return out || undefined;
-        }
-        const out = (0, child_process_1.execSync)(`which ${cmd}`, { stdio: ["ignore", "pipe", "ignore"] })
-            .toString()
-            .trim();
-        return out || undefined;
-    }
-    catch {
-        return undefined;
-    }
+async function checkToolchain(mavenHome, javaHome) {
+    const env = buildEnv(mavenHome, javaHome);
+    const mavenCmd = getMavenCommand(mavenHome);
+    const javaCmd = getJavaCommand(javaHome);
+    const which = process.platform === "win32" ? "where" : "command -v";
+    const [mavenOk, javaOk, mavenPath, javaPath] = await Promise.all([
+        execAsync(`${shellQuote(mavenCmd)} -v`, env),
+        execAsync(`${shellQuote(javaCmd)} -version`, env),
+        mavenHome ? Promise.resolve({ ok: true, stdout: mavenCmd }) : execAsync(`${which} mvn`, env),
+        javaHome ? Promise.resolve({ ok: true, stdout: javaCmd }) : execAsync(`${which} java`, env)
+    ]);
+    const firstLine = (s) => s.trim().split(/\r?\n/)[0] || undefined;
+    return {
+        maven: { ok: mavenOk.ok, resolved: mavenPath.ok ? firstLine(mavenPath.stdout) : undefined },
+        java: { ok: javaOk.ok, resolved: javaPath.ok ? firstLine(javaPath.stdout) : undefined }
+    };
 }
 function loadMeta(context) {
     const stored = context.workspaceState.get("suiteMeta") || {};
@@ -577,76 +793,76 @@ function loadMeta(context) {
 }
 function saveMeta(context, suitePath, meta) {
     const stored = context.workspaceState.get("suiteMeta") || {};
-    stored[suitePath] = meta;
-    context.workspaceState.update("suiteMeta", stored);
+    void context.workspaceState.update("suiteMeta", { ...stored, [suitePath]: meta });
 }
 function getLogFilePath(context, suitePath) {
     const storageUri = context.storageUri ?? context.globalStorageUri;
     if (!storageUri)
         return;
     const logsDir = path.join(storageUri.fsPath, "logs");
-    if (!fs.existsSync(logsDir)) {
-        fs.mkdirSync(logsDir, { recursive: true });
-    }
     const base = path.basename(suitePath, path.extname(suitePath));
     const hash = (0, crypto_1.createHash)("sha1").update(suitePath).digest("hex").slice(0, 8);
     return path.join(logsDir, `${base}-${hash}.log`);
 }
-function appendLog(context, suitePath, text) {
+/** Opens the suite's log file for the current run (each run replaces the previous log). */
+function openLogStream(context, suitePath) {
     const logPath = getLogFilePath(context, suitePath);
     if (!logPath)
         return;
-    fs.appendFileSync(logPath, text, "utf8");
+    try {
+        fs.mkdirSync(path.dirname(logPath), { recursive: true });
+        const stream = fs.createWriteStream(logPath, { flags: "w", encoding: "utf8" });
+        stream.on("error", () => undefined);
+        return stream;
+    }
+    catch {
+        return undefined;
+    }
 }
-async function startJavaAttachDebugSession(port) {
+async function startJavaAttachDebugSession(port, folder) {
     const config = {
         type: "java",
-        name: `Attach TestNG (${port})`,
+        name: `${DEBUG_SESSION_PREFIX} (${port})`,
         request: "attach",
         hostName: "localhost",
         port
     };
     try {
-        return await vscode.debug.startDebugging(undefined, config);
+        return await vscode.debug.startDebugging(folder, config);
     }
     catch {
         return false;
     }
 }
-async function startJavaAttachDebugSessionWhenReady(port, proc) {
-    const deadline = Date.now() + 20000;
+async function startJavaAttachDebugSessionWhenReady(port, proc, folder) {
+    // Maven may need to download dependencies and compile before Surefire starts.
+    const deadline = Date.now() + 120000;
     while (Date.now() < deadline) {
         if (proc.killed || proc.exitCode !== null) {
             return false;
         }
-        const ready = await canConnectToPort(port);
-        if (ready) {
-            return startJavaAttachDebugSession(port);
+        if (await canConnectToPort(port)) {
+            return startJavaAttachDebugSession(port, folder);
         }
         await sleep(300);
     }
     return false;
 }
-async function canConnectToPort(port) {
+function canConnectToPort(port) {
     return new Promise((resolve) => {
         const socket = new net.Socket();
+        const done = (ok) => {
+            socket.destroy();
+            resolve(ok);
+        };
         socket.setTimeout(500);
-        socket.once("connect", () => {
-            socket.destroy();
-            resolve(true);
-        });
-        socket.once("timeout", () => {
-            socket.destroy();
-            resolve(false);
-        });
-        socket.once("error", () => {
-            socket.destroy();
-            resolve(false);
-        });
+        socket.once("connect", () => done(true));
+        socket.once("timeout", () => done(false));
+        socket.once("error", () => done(false));
         socket.connect(port, "127.0.0.1");
     });
 }
-async function isPortInUse(port) {
+function isPortInUse(port) {
     return new Promise((resolve) => {
         const server = net.createServer();
         server.once("error", (err) => {
@@ -660,18 +876,6 @@ async function isPortInUse(port) {
 }
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
-}
-function isValidMavenHome(mavenHome) {
-    if (!fs.existsSync(mavenHome))
-        return false;
-    const mvn = process.platform === "win32" ? "mvn.cmd" : "mvn";
-    return fs.existsSync(path.join(mavenHome, "bin", mvn));
-}
-function isValidJavaHome(javaHome) {
-    if (!fs.existsSync(javaHome))
-        return false;
-    const java = process.platform === "win32" ? "java.exe" : "java";
-    return fs.existsSync(path.join(javaHome, "bin", java));
 }
 function stopProcess(pid, debugPort) {
     return new Promise((resolve) => {
@@ -695,7 +899,7 @@ function stopProcess(pid, debugPort) {
                     process.kill(pid, "SIGTERM");
                 }
                 catch {
-                    // ignore
+                    // already gone
                 }
             }
             resolve();

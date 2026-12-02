@@ -3,3 +3,5 @@
 **/*.map
 .vscode/**
 tsconfig.json
+*.vsix
+node_modules/**

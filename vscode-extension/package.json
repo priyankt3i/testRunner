@@ -2,7 +2,7 @@
   "name": "testng-runner-vscode",
   "displayName": "TestNG Runner",
   "description": "Run TestNG suites from VS Code with a dedicated sidebar.",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "icon": "media/test.png",
   "publisher": "KumarPriyank",
   "engines": {
@@ -14,14 +14,7 @@
   ],
   "activationEvents": [
     "onView:testngRunner.suites",
-    "onCommand:testngRunner.refreshSuites",
-    "onCommand:testngRunner.runSuite",
-    "onCommand:testngRunner.debugSuite",
-    "onCommand:testngRunner.stopSuite",
-    "onCommand:testngRunner.runAllSuites",
-    "onCommand:testngRunner.openSuiteLog",
-    "onCommand:testngRunner.openSettings",
-    "onCommand:testngRunner.selectTestCategory"
+    "onLanguage:xml"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -45,123 +38,188 @@
     "commands": [
       {
         "command": "testngRunner.refreshSuites",
-        "title": "Refresh TestNG Suites",
-        "icon": {
-          "light": "media/refresh.svg",
-          "dark": "media/refresh.svg"
-        }
+        "title": "Refresh Suites",
+        "category": "TestNG Runner",
+        "icon": "$(refresh)"
       },
       {
         "command": "testngRunner.runSuite",
-        "title": "Run TestNG Suite",
-        "icon": {
-          "light": "media/run.svg",
-          "dark": "media/run.svg"
-        }
+        "title": "Run Suite",
+        "category": "TestNG Runner",
+        "icon": "$(play)"
       },
       {
         "command": "testngRunner.debugSuite",
-        "title": "Debug TestNG Suite",
-        "icon": {
-          "light": "media/debug.svg",
-          "dark": "media/debug.svg"
-        }
+        "title": "Debug Suite",
+        "category": "TestNG Runner",
+        "icon": "$(debug-alt)"
       },
       {
         "command": "testngRunner.stopSuite",
-        "title": "Stop TestNG Suite",
-        "icon": {
-          "light": "media/stop.svg",
-          "dark": "media/stop.svg"
-        }
+        "title": "Stop Suite",
+        "category": "TestNG Runner",
+        "icon": "$(debug-stop)"
       },
       {
         "command": "testngRunner.runAllSuites",
-        "title": "Run All TestNG Suites",
-        "icon": {
-          "light": "media/run-all.svg",
-          "dark": "media/run-all.svg"
-        }
+        "title": "Run All Suites",
+        "category": "TestNG Runner",
+        "icon": "$(run-all)"
+      },
+      {
+        "command": "testngRunner.stopAllSuites",
+        "title": "Stop All Suites",
+        "category": "TestNG Runner",
+        "icon": "$(stop-circle)"
       },
       {
         "command": "testngRunner.openSuiteLog",
-        "title": "Open TestNG Suite Log",
-        "icon": {
-          "light": "media/log.svg",
-          "dark": "media/log.svg"
-        }
+        "title": "Open Suite Log",
+        "category": "TestNG Runner",
+        "icon": "$(output)"
       },
       {
         "command": "testngRunner.openSettings",
-        "title": "Configure TestNG Runner Settings",
-        "icon": {
-          "light": "media/settings.svg",
-          "dark": "media/settings.svg"
-        }
-      },
-      {
-        "command": "testngRunner.debugScan",
-        "title": "TestNG Runner: Debug Scan"
+        "title": "Open Settings",
+        "category": "TestNG Runner",
+        "icon": "$(gear)"
       },
       {
         "command": "testngRunner.selectTestCategory",
-        "title": "TestNG Runner: Select Test Category"
+        "title": "Select Test Category…",
+        "category": "TestNG Runner",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "testngRunner.showOutput",
+        "title": "Show Output",
+        "category": "TestNG Runner",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "testngRunner.debugScan",
+        "title": "List Discovered Suites in Output",
+        "category": "TestNG Runner"
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "testngRunner.stopAllSuites",
+          "when": "testngRunner.anyRunning"
+        },
+        {
+          "command": "testngRunner.stopSuite",
+          "when": "testngRunner.anyRunning"
+        }
+      ],
       "view/title": [
+        {
+          "command": "testngRunner.runAllSuites",
+          "when": "view == testngRunner.suites && !testngRunner.anyRunning",
+          "group": "navigation@1"
+        },
+        {
+          "command": "testngRunner.stopAllSuites",
+          "when": "view == testngRunner.suites && testngRunner.anyRunning",
+          "group": "navigation@1"
+        },
         {
           "command": "testngRunner.refreshSuites",
           "when": "view == testngRunner.suites",
-          "group": "navigation"
-        },
-        {
-          "command": "testngRunner.runAllSuites",
-          "when": "view == testngRunner.suites",
-          "group": "navigation"
-        },
-        {
-          "command": "testngRunner.openSettings",
-          "when": "view == testngRunner.suites",
-          "group": "navigation"
+          "group": "navigation@2"
         },
         {
           "command": "testngRunner.selectTestCategory",
           "when": "view == testngRunner.suites",
-          "group": "navigation"
+          "group": "1_config@1"
+        },
+        {
+          "command": "testngRunner.showOutput",
+          "when": "view == testngRunner.suites",
+          "group": "1_config@2"
+        },
+        {
+          "command": "testngRunner.openSettings",
+          "when": "view == testngRunner.suites",
+          "group": "1_config@3"
         }
       ],
       "view/item/context": [
         {
           "command": "testngRunner.runSuite",
-          "when": "view == testngRunner.suites",
-          "group": "inline"
+          "when": "view == testngRunner.suites && viewItem =~ /^testng(Suite|Folder)$/",
+          "group": "inline@1"
         },
         {
           "command": "testngRunner.debugSuite",
-          "when": "view == testngRunner.suites",
-          "group": "inline"
+          "when": "view == testngRunner.suites && viewItem =~ /^testng(Suite|Folder)$/",
+          "group": "inline@2"
         },
         {
           "command": "testngRunner.stopSuite",
-          "when": "view == testngRunner.suites",
-          "group": "inline"
+          "when": "view == testngRunner.suites && viewItem =~ /^testng(Suite|Folder)\\.running$/",
+          "group": "inline@1"
         },
         {
           "command": "testngRunner.openSuiteLog",
-          "when": "view == testngRunner.suites",
-          "group": "inline"
+          "when": "view == testngRunner.suites && viewItem =~ /^testngSuite/",
+          "group": "inline@3"
+        },
+        {
+          "command": "testngRunner.runSuite",
+          "when": "view == testngRunner.suites && viewItem =~ /^testng(Suite|Folder)$/",
+          "group": "1_run@1"
+        },
+        {
+          "command": "testngRunner.debugSuite",
+          "when": "view == testngRunner.suites && viewItem =~ /^testng(Suite|Folder)$/",
+          "group": "1_run@2"
+        },
+        {
+          "command": "testngRunner.stopSuite",
+          "when": "view == testngRunner.suites && viewItem =~ /\\.running$/",
+          "group": "1_run@3"
+        },
+        {
+          "command": "testngRunner.openSuiteLog",
+          "when": "view == testngRunner.suites && viewItem =~ /^testng/",
+          "group": "2_log@1"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "testngRunner.runSuite",
+          "when": "resourceScheme == file && resource in testngRunner.suiteUris",
+          "group": "testngRunner@1"
+        },
+        {
+          "command": "testngRunner.debugSuite",
+          "when": "resourceScheme == file && resource in testngRunner.suiteUris",
+          "group": "testngRunner@2"
         }
       ],
       "editor/context": [
         {
           "command": "testngRunner.runSuite",
-          "when": "resourceExtname == .xml",
+          "when": "resourceScheme == file && resource in testngRunner.suiteUris",
           "group": "testngRunner@1"
         },
         {
           "command": "testngRunner.debugSuite",
-          "when": "resourceExtname == .xml",
+          "when": "resourceScheme == file && resource in testngRunner.suiteUris",
+          "group": "testngRunner@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "testngRunner.runSuite",
+          "when": "resourceScheme == file && resource in testngRunner.suiteUris",
+          "group": "testngRunner@1"
+        },
+        {
+          "command": "testngRunner.debugSuite",
+          "when": "resourceScheme == file && resource in testngRunner.suiteUris",
           "group": "testngRunner@2"
         }
       ]
@@ -172,32 +230,44 @@
         "testngRunner.mavenHome": {
           "type": "string",
           "default": "",
-          "description": "Path to Maven installation. If empty, uses mvn from PATH."
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to a Maven installation (the folder containing `bin/mvn`). Leave empty to use `mvn` from `PATH`. Ignored when the project has a Maven wrapper and `#testngRunner.useMavenWrapper#` is enabled."
+        },
+        "testngRunner.useMavenWrapper": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Use the project's Maven wrapper (`mvnw` / `mvnw.cmd`) next to `pom.xml` when present."
         },
         "testngRunner.javaHome": {
           "type": "string",
           "default": "",
-          "description": "Path to JDK installation. If empty, uses JAVA_HOME or system default."
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to a JDK installation. Leave empty to use `JAVA_HOME` or the `java` on `PATH`."
         },
         "testngRunner.testCategoryMode": {
           "type": "string",
-          "default": "prompt",
+          "default": "all",
           "enum": [
             "prompt",
             "value",
             "all"
           ],
           "enumDescriptions": [
-            "Ask which TestNG group to run each time.",
+            "Ask which TestNG group to run each time (includes an 'All tests' option).",
             "Always use the saved Test Category value.",
-            "Run all tests (do not pass -DtestCategory)."
+            "Run all tests (do not pass a category property)."
           ],
-          "description": "How to choose the Test Category passed to Maven."
+          "markdownDescription": "How to choose the test category passed to Maven. See `#testngRunner.testCategoryProperty#`."
         },
         "testngRunner.testCategory": {
           "type": "string",
           "default": "",
           "description": "Saved Test Category group name (used when mode is 'value')."
+        },
+        "testngRunner.testCategoryProperty": {
+          "type": "string",
+          "default": "testCategory",
+          "markdownDescription": "Name of the Maven system property that receives the selected category, passed as `-D<property>=<category>`. Use `groups` to filter with Surefire's built-in TestNG group support."
         },
         "testngRunner.headless": {
           "type": "string",
@@ -228,7 +298,24 @@
           "description": "Port used for Java debugger attach when running 'Debug TestNG Suite'."
         }
       }
-    }
+    },
+    "viewsWelcome": [
+      {
+        "view": "testngRunner.suites",
+        "contents": "Open a Maven project that contains TestNG suite XML files to get started.\n[Open Folder](command:workbench.action.files.openFolder)",
+        "when": "workbenchState == empty"
+      },
+      {
+        "view": "testngRunner.suites",
+        "contents": "No TestNG suites found yet.\nA suite is an XML file whose root element is <suite>, such as testng.xml.\n[Refresh](command:testngRunner.refreshSuites)\n[Open Settings](command:testngRunner.openSettings)",
+        "when": "workbenchState != empty && testngRunner.scanned && !testngRunner.hasSuites"
+      },
+      {
+        "view": "testngRunner.suites",
+        "contents": "Searching for TestNG suites…",
+        "when": "workbenchState != empty && !testngRunner.scanned"
+      }
+    ]
   },
   "repository": {
     "type": "git",
@@ -247,5 +334,17 @@
     "@types/vscode": "^1.85.0",
     "typescript": "^5.4.0",
     "@vscode/vsce": "^2.22.0"
-  }
+  },
+  "keywords": [
+    "testng",
+    "maven",
+    "surefire",
+    "java",
+    "test runner",
+    "selenium"
+  ],
+  "bugs": {
+    "url": "https://github.com/priyankt3i/testRunner/issues"
+  },
+  "homepage": "https://github.com/priyankt3i/testRunner/tree/main/vscode-extension#readme"
 }

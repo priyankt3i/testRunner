@@ -11,14 +11,13 @@ Run TestNG suites directly from VS Code with a dedicated sidebar.
 [NotebookLM link](https://notebooklm.google.com/notebook/020a3e6a-ed2f-4563-8090-b7f049202241)
 
 ## Features
-- Scan workspace for XML whose root element is `<suite>`, with or without the TestNG `DOCTYPE` declaration.
-- Run or stop suites from the sidebar.
-- Run or debug a suite from an XML editor's right-click menu.
-- Debug suites with breakpoints from the sidebar.
-- Stream Maven output to a dedicated Output channel.
-- Run all suites.
-- Persist last run status (time and exit code).
-- Per-suite log files.
+- Scan workspace for XML whose root element is `<suite>`, with or without the TestNG `DOCTYPE` declaration. The list refreshes automatically when suite files are added, changed, or removed.
+- Run, debug, or stop suites from the sidebar. Hover actions adapt to state: **Run** / **Debug** when idle, **Stop** while running.
+- Run or debug a suite from the editor title bar, the editor's right-click menu, or the Explorer's right-click menu (only shown on detected suite files).
+- Pass / fail / stopped icons with the result, duration, and time of the last run.
+- Run all suites, or all suites in a folder, with a summary at the end. **Stop** cancels the rest of the batch.
+- Uses the project's Maven wrapper (`mvnw`) automatically when present.
+- Stream Maven output to a dedicated Output channel per suite, plus a log file of the latest run.
 
 ## How To Use In VS Code
 ### 1) Install the extension
@@ -45,10 +44,10 @@ The extension recognizes a suite by its root `<suite>` element. The TestNG `DOCT
 ### 3) Open the TestNG Runner view
 In the Activity Bar, click **TestNG Runner**.
 
-The sidebar shows TestNG suite files grouped by workspace folder and directory. If a suite has been run before, its last run time and exit code appear next to it.
+The sidebar shows TestNG suite files grouped by workspace folder and directory (single-child folder chains such as `src/test/resources` are shown as one row). Each suite shows an icon for its last result (passed, failed, stopped) and when it last ran; hover a suite for details. Click a suite to open it.
 
 ### 4) Configure Java and Maven if needed
-If `mvn` and `java` are already available on your system `PATH`, you can skip this step.
+If your project has a Maven wrapper (`mvnw` / `mvnw.cmd` next to `pom.xml`), or `mvn` and `java` are already on your system `PATH`, you can skip this step.
 
 Otherwise open VS Code settings and search for `TestNG Runner`, then set:
 - `testngRunner.mavenHome`
@@ -58,14 +57,15 @@ Examples:
 - `C:\Program Files\Apache\maven`
 - `C:\Program Files\Java\jdk-17`
 
-The status bar shows whether Maven and Java are currently resolved.
+If Maven or Java cannot be found, a warning appears in the status bar; click it to open the settings. While suites are running, the status bar shows how many.
 
 ### 5) Run a suite
 Use any of these entry points from the TestNG Runner view:
-- Click the inline **Run TestNG Suite** icon next to a suite
-- Right-click a suite and choose **Run TestNG Suite**
-- Click **Run All TestNG Suites** in the view title to run every discovered suite
-- Open a suite XML file, right-click in the editor, and choose **Run TestNG Suite** or **Debug TestNG Suite**
+- Hover a suite and click the inline **Run Suite** icon
+- Right-click a suite and choose **Run Suite**
+- Click **Run All Suites** in the view title to run every discovered suite
+- Open a suite XML file and use the run button in the editor title bar, or right-click in the editor or the Explorer and choose **Run Suite** / **Debug Suite**
+- Run **TestNG Runner: Run Suite** from the Command Palette (uses the active editor's suite if there is one)
 
 The extension finds the nearest `pom.xml` above the selected suite and runs Maven from that directory.
 
@@ -73,10 +73,10 @@ The extension finds the nearest `pom.xml` above the selected suite and runs Mave
 Folders and subfolders that contain detected TestNG suite XML files also support inline actions.
 
 You can hover a folder in the TestNG Runner view and:
-- click **Run TestNG Suite** to run every suite under that folder recursively
-- click **Debug TestNG Suite** to debug every suite under that folder sequentially
-- click **Stop TestNG Suite** to stop every running suite under that folder
-- click **Open TestNG Suite Log** to choose and open one suite log from that folder
+- click **Run Suite** to run every suite under that folder recursively
+- click **Debug Suite** to debug every suite under that folder sequentially
+- click **Stop Suite** to stop every running suite under that folder
+- click **Open Suite Log** to choose and open one suite log from that folder
 
 This makes it easier to run a logical group of suites without triggering the entire workspace.
 
@@ -88,38 +88,40 @@ Runtime output is written to:
 
 To open the log file for a suite:
 - Right-click the suite
-- Select **Open TestNG Suite Log**
+- Select **Open Suite Log**
 
 ### 7) Stop a running suite
-Click the inline **Stop TestNG Suite** icon for the running suite, or use the suite context menu.
+Click the inline **Stop Suite** icon for the running suite, or use the suite context menu. While anything is running, the view title shows **Stop All Suites**. Stopping a suite that is part of a folder or run-all batch also cancels the suites that have not started yet.
 
 If you stop from a folder, the extension stops all running suites inside that folder tree.
 
 ### 8) Debug a suite with breakpoints
 To debug instead of run:
-- Click the inline **Debug TestNG Suite** icon
-- Or right-click a suite and choose **Debug TestNG Suite**
+- Click the inline **Debug Suite** icon
+- Or right-click a suite and choose **Debug Suite**
 
 The extension starts Surefire with JDWP enabled and tries to auto-attach the VS Code Java debugger on `testngRunner.debugPort` (default `5005`).
 
 If you start debug from a folder, the extension debugs each suite in that folder one by one.
-Use **Stop TestNG Suite** to stop the whole run. Ending the attached VS Code debug session also stops its associated TestNG run and cleans up the debug process when possible.
+Use **Stop Suite** to stop the whole run. Ending the attached VS Code debug session also stops its associated TestNG run and cleans up the debug process when possible.
 
 Debug prerequisite:
-- Install **Extension Pack for Java** by Microsoft
+- Install **Debugger for Java** (included in **Extension Pack for Java**) by Microsoft. If it is missing, the extension offers to install it.
 
 ### 9) Use test category selection
-The extension can detect TestNG groups from `@Test(groups = ...)` in Java files.
+The extension can detect TestNG groups from `@Test(groups = ...)` in Java files and pass the chosen one to Maven as `-D<property>=<group>`.
 
 Relevant settings:
+- `testngRunner.testCategoryMode = all` (default)
+  Runs without passing a category.
 - `testngRunner.testCategoryMode = prompt`
-  Prompts you to choose a detected group each time you run a suite. Cancelling the prompt cancels the run.
+  Asks which group to run each time (with an **All tests** option). If no groups are detected, the suite runs without a category. Cancelling the prompt cancels the run.
 - `testngRunner.testCategoryMode = value`
   Always uses the saved `testngRunner.testCategory`.
-- `testngRunner.testCategoryMode = all`
-  Runs without passing `-DtestCategory`.
+- `testngRunner.testCategoryProperty` (default `testCategory`)
+  The system property name. Set it to `groups` to use Surefire's built-in TestNG group filtering instead of a custom framework property.
 
-You can also run the command **TestNG Runner: Select Test Category** to choose and save a category from the current workspace.
+The quickest way to switch is **Select Test Category…** in the view's `…` menu: pick a group to always run it, or **All tests** to go back to running everything.
 
 For folder-level run or debug actions, category selection is resolved once for the whole batch instead of prompting once per suite.
 
@@ -143,8 +145,11 @@ Use these settings when your test framework needs them:
 - Either install JDK and set JAVA_HOME
 - Or set **Java Home** in settings
 
+### Maven or Java paths with spaces
+Paths such as `C:\Program Files\Apache\maven` are supported in `testngRunner.mavenHome` and `testngRunner.javaHome`.
+
 ### Debug port 5005 is already in use
-- Stop the active suite with **Stop TestNG Suite** or end its attached debug session, then retry.
+- Stop the active suite with **Stop Suite** or end its attached debug session, then retry.
 - If another process owns the port, change `testngRunner.debugPort` in Settings.
 - On Windows, find the listener with `netstat -ano | findstr :5005`, confirm the PID with `tasklist /FI "PID eq <PID>"`, then stop that process with `taskkill /F /PID <PID>` if it is safe to do so. Check that the `netstat` row is `LISTENING` before acting; other rows may not represent an active listener.
 
@@ -168,9 +173,9 @@ npm run package
 Use `npm run watch` if you are actively changing the extension code.
 
 ## Where Are The Logs?
-Each suite writes to its own log file.
+Each suite writes its latest run to its own log file (each run replaces the previous log).
 The files are stored in VS Code's extension storage directory.
-You can open them by right-clicking a suite and choosing **Open TestNG Suite Log**.
+You can open them by right-clicking a suite and choosing **Open Suite Log**.
 
 ## Changelog
 Release notes are maintained in [CHANGELOG.md](./CHANGELOG.md).
